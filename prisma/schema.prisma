@@ -1,0 +1,503 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pgvector(map: "vector")]
+}
+
+// 2.2: User and Auth models
+
+enum UserRole {
+  THERAPIST
+  CLIENT
+  ADMIN
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  passwordHash  String?   // Nullable for OAuth
+  firstName     String
+  lastName      String
+  role          UserRole
+  avatarUrl     String?
+  phone         String?
+  isActive      Boolean   @default(true)
+  emailVerified DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  authSessions        AuthSession[]
+  therapistProfile    TherapistProfile?
+  clientProfile       ClientProfile?
+  auditLogs           AuditLog[]
+  
+  @@map("users")
+}
+
+model AuthSession {
+  id        String   @id @default(cuid())
+  userId    String
+  token     String   @unique
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("auth_sessions")
+}
+
+// 2.3: TherapistProfile model
+
+model TherapistProfile {
+  id                 String   @id @default(cuid())
+  userId             String   @unique
+  licenseNumber      String?
+  licenseState       String?
+  specializations    String[]
+  preferredModalities String[]
+  yearsExperience    Int?
+  bio                String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Relations
+  clients             ClientTherapistRelation[]
+  therapySessions     TherapySession[]
+  aiPreferences       TherapistAIPreference?
+  goldenExamples      GoldenExample[]
+
+  @@map("therapist_profiles")
+}
+
+// 2.4: ClientProfile model
+
+model ClientProfile {
+  id               String    @id @default(cuid())
+  userId           String    @unique
+  dateOfBirth      DateTime?
+  emergencyContact String?
+  emergencyPhone   String?
+  preferredName    String?
+  pronouns         String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Relations
+  therapists       ClientTherapistRelation[]
+  therapySessions  TherapySession[]
+  treatmentPlans   TreatmentPlan[]
+
+  @@map("client_profiles")
+}
+
+// 2.5: ClientTherapistRelation model
+
+enum RelationStatus {
+  ACTIVE
+  PAUSED
+  TERMINATED
+}
+
+model ClientTherapistRelation {
+  id          String         @id @default(cuid())
+  clientId    String
+  therapistId String
+  status      RelationStatus @default(ACTIVE)
+  startDate   DateTime       @default(now())
+  endDate     DateTime?
+  notes       String?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  client    ClientProfile    @relation(fields: [clientId], references: [id])
+  therapist TherapistProfile @relation(fields: [therapistId], references: [id])
+
+  @@unique([clientId, therapistId])
+  @@map("client_therapist_relations")
+}
+
+// 2.6: TherapySession model
+
+enum SessionStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+model TherapySession {
+  id              String        @id @default(cuid())
+  clientId        String
+  therapistId     String
+  sessionNumber   Int?
+  scheduledAt     DateTime
+  startedAt       DateTime?
+  endedAt         DateTime?
+  durationMinutes Int?
+  status          SessionStatus @default(SCHEDULED)
+  sessionType     String?       // e.g., "Initial Consultation", "Regular Session"
+  location        String?       // e.g., "Office", "Video", "Phone"
+  notes           String?       // Admin notes, not clinical notes
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  client    ClientProfile    @relation(fields: [clientId], references: [id])
+  therapist TherapistProfile @relation(fields: [therapistId], references: [id])
+  
+  // Relations
+  transcript      Transcript?
+  sessionSummary  SessionSummary?
+
+  @@map("therapy_sessions")
+}
+
+// 2.7: Transcript and TranscriptChunk models
+
+enum TranscriptSource {
+  TEXT_UPLOAD
+  TEXT_PASTE
+  AUDIO_UPLOAD
+  VIDEO_UPLOAD
+}
+
+enum TranscriptStatus {
+  UPLOADING
+  PROCESSING
+  READY
+  ERROR
+}
+
+model Transcript {
+  id               String           @id @default(cuid())
+  sessionId        String           @unique
+  source           TranscriptSource
+  status           TranscriptStatus @default(UPLOADING)
+  
+  // Content
+  rawContent       String?          @db.Text // Original text
+  processedContent String?          @db.Text // Cleaned/formatted text
+  
+  // Metadata
+  wordCount        Int?
+  durationSeconds  Int?
+  filePath         String?          // For uploaded files
+  mimeType         String?
+  fileName         String?
+  processingError  String?
+  riskFlagCount    Int              @default(0)
+  urgentReviewRequired Boolean      @default(false)
+  
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  session          TherapySession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  
+  // Relations
+  chunks           TranscriptChunk[]
+  riskFlags        RiskFlag[]
+
+  @@map("transcripts")
+}
+
+model TranscriptChunk {
+  id           String     @id @default(cuid())
+  transcriptId String
+  content      String     @db.Text
+  startTime    Float?
+  endTime      Float?
+  speaker      String?
+  embedding    Unsupported("vector(1536)")?
+  
+  createdAt    DateTime   @default(now())
+
+  transcript   Transcript @relation(fields: [transcriptId], references: [id], onDelete: Cascade)
+
+  @@map("transcript_chunks")
+}
+
+// 2.8: RiskFlag model
+
+enum RiskCategory {
+  SELF_HARM
+  SUICIDE_IDEATION
+  HARM_TO_OTHERS
+  SUBSTANCE_ABUSE
+  DOMESTIC_VIOLENCE
+  CHILD_ABUSE
+  OTHER
+}
+
+enum RiskSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+model RiskFlag {
+  id            String       @id @default(cuid())
+  transcriptId  String
+  category      RiskCategory
+  severity      RiskSeverity
+  
+  // Context
+  flaggedText   String       @db.Text
+  contextBefore String?      @db.Text
+  contextAfter  String?      @db.Text
+  
+  // AI Analysis
+  aiReasoning   String?      @db.Text
+  confidence    Float?
+  
+  // Human Review
+  isResolved    Boolean      @default(false)
+  resolvedBy    String?      // User ID of reviewer
+  resolutionNote String?
+  
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  transcript    Transcript   @relation(fields: [transcriptId], references: [id], onDelete: Cascade)
+
+  @@map("risk_flags")
+}
+
+// 2.9: SessionSummary model
+
+model SessionSummary {
+  id                String   @id @default(cuid())
+  sessionId         String   @unique
+  
+  // Clinical Content
+  clinicalSummary   String   @db.Text
+  keyThemes         String[]
+  interventionsUsed String[]
+  clientMood        String?
+  clientEngagement  String?
+  progressNotes     String?  @db.Text // SOAP format or structured notes
+  
+  // Client-Facing Content
+  clientSummary     String   @db.Text
+  keyTakeaways      String[]
+  encouragement     String?
+  
+  // AI Metadata
+  modelUsed         String?
+  promptVersion     String?
+  tokensUsed        Int?
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  session           TherapySession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("session_summaries")
+}
+
+// 2.10: TreatmentPlan and TreatmentPlanVersion models
+
+enum PlanStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+  SUPERSEDED
+}
+
+enum PlanVersionTrigger {
+  AI_GENERATION
+  AI_UPDATE
+  MANUAL_EDIT
+  RESTORATION
+}
+
+model TreatmentPlan {
+  id              String    @id @default(cuid())
+  clientId        String
+  status          PlanStatus @default(DRAFT)
+  currentVersionId String?  @unique
+  
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  client          ClientProfile @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  
+  // Relations
+  versions        TreatmentPlanVersion[] @relation("PlanVersions")
+  currentVersion  TreatmentPlanVersion?  @relation("CurrentVersion", fields: [currentVersionId], references: [id])
+  
+  @@map("treatment_plans")
+}
+
+model TreatmentPlanVersion {
+  id                 String   @id @default(cuid())
+  treatmentPlanId    String
+  versionNumber      Int
+  
+  // Clinical Sections
+  diagnosis          String?
+  presentingConcerns String[]
+  clinicalImpressions String?
+  clinicalNotes      String?
+  goals              Json     // Array of objects: { description, status, targetDate }
+  interventions      Json     // Array of objects: { description, frequency, responsibleParty }
+  riskAssessment     Json?    // Structure for risk factors
+  planContent        Json?    // Snapshot of structured plan content
+  
+  // Client Sections
+  clientGoals        String[] // Simplified goals
+  strengths          String[]
+  homework           Json?    // Array of tasks
+  clientContent      Json?    // Client-facing narrative
+  
+  // Metadata
+  createdBy          String?  // User ID
+  createdAt          DateTime @default(now())
+  metadata           Json?
+  triggerType        PlanVersionTrigger @default(AI_GENERATION)
+  editSummary        String?
+  
+  treatmentPlan      TreatmentPlan @relation("PlanVersions", fields: [treatmentPlanId], references: [id], onDelete: Cascade)
+  currentPlanFor     TreatmentPlan? @relation("CurrentVersion")
+
+  @@map("treatment_plan_versions")
+}
+
+// 2.11: TherapistAIPreference model
+
+model TherapistAIPreference {
+  id                String   @id @default(cuid())
+  therapistId       String   @unique
+  
+  preferredModel    String   @default("gpt-4o")
+  defaultModality   String   @default("CBT")
+  planDetailLevel   String   @default("detailed") // brief, standard, detailed
+  includeHomework   Boolean  @default(true)
+  includeRiskAssessment Boolean @default(true)
+  clientLanguageLevel String @default("standard") // simple, standard, professional
+  autoGenerateSummaries Boolean @default(true)
+  
+  customInstructions String? @db.Text
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  therapist         TherapistProfile @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+
+  @@map("therapist_ai_preferences")
+}
+
+// 2.12: GoldenExample model
+
+model GoldenExample {
+  id          String   @id @default(cuid())
+  therapistId String
+  
+  title       String
+  description String?
+  planContent Json     // The structured example plan
+  tags        String[]
+  isActive    Boolean  @default(true)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  therapist   TherapistProfile @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+
+  @@map("golden_examples")
+}
+
+enum EvaluationStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model EvaluationRun {
+  id            String            @id @default(cuid())
+  name          String
+  description   String?
+  status        EvaluationStatus  @default(PENDING)
+  models        String[]
+  promptVariant String
+  sampleSize    Int               @default(10)
+  startedAt     DateTime?
+  completedAt   DateTime?
+  createdBy     String
+  createdAt     DateTime          @default(now())
+  results       EvaluationResult[]
+
+  @@map("evaluation_runs")
+}
+
+model EvaluationResult {
+  id                String         @id @default(cuid())
+  runId             String
+  transcriptId      String
+  model             String
+  parsingSuccess    Boolean
+  schemaCompliance  Float
+  completenessScore Float
+  readingLevel      Float
+  generationTimeMs  Int
+  promptTokens      Int
+  completionTokens  Int
+  totalCost         Float
+  rawOutput         String         @db.Text
+  parsedPlan        Json?
+  errors            String[]
+  createdAt         DateTime       @default(now())
+
+  run EvaluationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@map("evaluation_results")
+}
+
+// 2.13: AuditLog model
+
+enum AuditAction {
+  CREATE
+  READ
+  UPDATE
+  DELETE
+  LOGIN
+  LOGOUT
+  EXPORT
+  AI_GENERATE
+}
+
+model AuditLog {
+  id          String      @id @default(cuid())
+  userId      String
+  action      AuditAction
+  entityType  String      // e.g., "TreatmentPlan", "Transcript"
+  entityId    String?
+  metadata    Json?       // Additional details about the action
+  ipAddress   String?
+  userAgent   String?
+  
+  createdAt   DateTime    @default(now())
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
